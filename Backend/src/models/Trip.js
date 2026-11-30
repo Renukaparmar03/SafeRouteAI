@@ -93,6 +93,18 @@ const tripSchema = new mongoose.Schema(
     startedAt: Date,
     endedAt: Date,
     routeSuggestion: routeSuggestionSchema,
+    // Latest safer-route check that did not produce a suggestion.
+    routeCheck: {
+      status: { type: String, enum: ['current', 'none', 'unavailable'] },
+      message: String,
+      zoneId: { type: mongoose.Schema.Types.ObjectId, ref: 'RiskZone' },
+      zoneName: String,
+      zoneRiskLevel: String,
+      exitMeters: Number,
+      exitText: String,
+      reason: String, // diagnostic only (e.g. the routing error); not sent to clients
+      createdAt: Date,
+    },
     // Zones a safer route was already looked for on this trip (at most once per zone).
     suggestedZoneIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'RiskZone' }],
     summary: {

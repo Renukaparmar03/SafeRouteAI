@@ -76,6 +76,7 @@ export const endJourney = async (user, tripId) => {
   trip.endedAt = new Date();
   trip.summary = { locationPoints: pointCount, alertsCount, distanceTravelled: Math.round(travelled) };
   trip.routeSuggestion = undefined;
+  trip.routeCheck = undefined;
   await trip.save();
   tripState.delete(trip._id.toString());
 

@@ -22,7 +22,6 @@ const RISK_BADGE = {
 
 // Suggested safer route on the map: dashed, in the success colour.
 const SAFER_ROUTE_STYLE = { color: '#22C55E', dashArray: '8 8' };
-const NOTICE_AUTO_HIDE_MS = 20000;
 
 /** Next maneuver ahead of the travelled distance along the route. */
 const nextTurn = (steps, travelled) => {
@@ -52,13 +51,6 @@ const LiveTrackingScreen = () => {
 
   const { trip, position, liveStatus, isActive, routeSuggestion: suggestion, safeRouteNotice, clearSafeRouteNotice } = journey;
   const route = trip?.selectedRoute;
-
-  // "No safer route" notices are informational; don't leave them over the map.
-  useEffect(() => {
-    if (!safeRouteNotice) return undefined;
-    const timer = setTimeout(clearSafeRouteNotice, NOTICE_AUTO_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [safeRouteNotice, clearSafeRouteNotice]);
 
   useEffect(() => {
     if (!switchError) return undefined;
@@ -159,6 +151,11 @@ const LiveTrackingScreen = () => {
     progress && route?.duration && progress.total > 0 ? (route.duration * progress.remaining) / progress.total : route?.duration;
   const turn = nextTurn(route?.steps, progress?.travelled);
   const risk = liveStatus?.risk;
+  // The route-check notice stays while the user is still in that zone (or before the
+  // first live update after a reload), and goes away once they leave it.
+  const showRouteNotice =
+    !suggestion && safeRouteNotice && (!risk || (risk.inside && risk.zone?.id === safeRouteNotice.zone?.id));
+  const noticeIsSafe = safeRouteNotice?.status === 'current';
   const badge = RISK_BADGE[risk?.riskLevel] || null;
   const locationError = journey.error?.code ? journey.error.message : null;
 
@@ -280,10 +277,24 @@ const LiveTrackingScreen = () => {
           </div>
         )}
 
-        {!suggestion && safeRouteNotice && (
-          <div className="bg-white rounded-2xl p-3 shadow-lg border border-warning/30 pointer-events-auto mx-auto w-full max-w-sm flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
-            <p className="flex-1 text-[12px] font-medium text-text-primary">{safeRouteNotice.message}</p>
+        {showRouteNotice && (
+          <div
+            className={clsx(
+              'bg-white rounded-2xl p-3 shadow-lg border pointer-events-auto mx-auto w-full max-w-sm flex items-start gap-3',
+              noticeIsSafe ? 'border-success/30' : 'border-warning/30'
+            )}
+          >
+            {noticeIsSafe ? (
+              <ShieldCheck className="w-5 h-5 text-success shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0">
+              <p className="text-[13px] font-bold text-text-primary">
+                {noticeIsSafe ? 'You are on the safest route' : safeRouteNotice.status === 'none' ? 'No safer route found' : 'Safer route check failed'}
+              </p>
+              <p className="text-[12px] font-medium text-text-secondary mt-0.5">{safeRouteNotice.message}</p>
+            </div>
             <button onClick={clearSafeRouteNotice} aria-label="Dismiss" className="p-1 -m-1 rounded-full hover:bg-black/5">
               <X className="w-4 h-4 text-text-secondary" />
             </button>

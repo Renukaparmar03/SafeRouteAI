@@ -31,6 +31,11 @@ const MAX_DURATION_RATIO = 1.6;
 const MAX_EXTRA_SECONDS = 5 * 60;
 // Via-points sit this far outside the zone edge so the router passes around it.
 const DETOUR_MARGIN_METERS = 300;
+// When routing fails (the free OSRM server times out now and then), retry later.
+const RETRY_AFTER_MS = 60 * 1000;
+const MAX_ATTEMPTS = 3;
+// tripId:zoneId -> { attempts, retryAt }. Lost on restart, which only allows an earlier retry.
+const failedChecks = new Map();
 
 /** Weighted metres of a route that lie inside the risk zones it passes through. */
 const exposureMeters = (geometry, zones) => {
@@ -51,6 +56,21 @@ const exposureMeters = (geometry, zones) => {
     total += weight * step;
   }
   return Math.round(total);
+};
+
+/**
+ * Metres the user still travels inside `zoneGeometry` when following `geometry`
+ * from their actual position (which may be off the road line, e.g. inside a campus).
+ */
+const exitDistanceMeters = (from, geometry, zoneGeometry) => {
+  const coords = [[from.longitude, from.latitude], ...(geometry?.coordinates || [])];
+  if (coords.length < 2) return null;
+  const line = turf.lineString(coords);
+  const length = turf.length(line, { units: 'meters' });
+  for (let d = 0; d <= length; d += 10) {
+    if (!turf.booleanPointInPolygon(turf.along(line, d, { units: 'meters' }), zoneGeometry)) return Math.round(d);
+  }
+  return Math.round(length); // Destination is inside the zone.
 };
 
 /** The part of a route still ahead of the user, with its duration pro-rated by length. */
@@ -97,19 +117,29 @@ const evaluate = async (route, weather) => {
   return { ...route, geometry, scored, exposure: exposureMeters(geometry, scored.zones) };
 };
 
-/** Candidate routes from the current position: direct alternatives plus detours around the zone. */
+/**
+ * Candidate routes from the current position: direct alternatives plus detours around the zone.
+ * Requested one after another (not in parallel) to stay polite to the free public OSRM server;
+ * this runs in the background, so the extra latency is not felt.
+ */
 const candidateRoutes = async ({ from, destination, travelMode, zone }) => {
   const requests = [
-    getDirections({ from, destination, travelMode, steps: true }),
-    ...detourViaPoints(zone, from, destination).map((via) =>
+    () => getDirections({ from, destination, travelMode, steps: true }),
+    ...detourViaPoints(zone, from, destination).map((via) => () =>
       getDirections({ from, destination, via: [via], travelMode, steps: true })
     ),
   ];
-  const settled = await Promise.allSettled(requests);
-  const direct = settled[0].status === 'fulfilled' ? settled[0].value : [];
-  const all = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-  if (!all.length) throw settled.find((r) => r.status === 'rejected')?.reason || new Error('No route found');
-  return { direct, all };
+  const all = [];
+  const errors = [];
+  for (const request of requests) {
+    try {
+      all.push(...(await request()));
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
+  if (!all.length) throw new Error(errors.join(' | ') || 'No route found');
+  return { all };
 };
 
 const zoneInfo = (zone) => ({ id: zone.id, name: zone.name, riskLevel: zone.riskLevel, isDemo: Boolean(zone.isDemo) });
@@ -139,7 +169,8 @@ export const planSaferRoute = async ({ from, destination, travelMode, zone, curr
       (best.exposure <= baseline.exposure - MIN_EXPOSURE_GAIN_METERS ||
         (best.exposure <= baseline.exposure && best.scored.score >= baseline.scored.score + MIN_SCORE_GAIN))
   );
-  return { baseline, candidates: evaluated, best, improved, maxDuration };
+  const exitMeters = exitDistanceMeters(from, baseline.geometry, zone.geometry);
+  return { baseline, candidates: evaluated, best, improved, maxDuration, exitMeters };
 };
 
 /**
@@ -149,6 +180,9 @@ export const planSaferRoute = async ({ from, destination, travelMode, zone, curr
 export const maybeSuggestSaferRoute = async ({ user, trip, latitude, longitude, zone, alertId, weather }) => {
   if (!zone?.geometry || !SUGGEST_FOR_LEVELS.includes(zone.riskLevel)) return null;
   if (trip.suggestedZoneIds?.some((id) => id.toString() === zone.id)) return null;
+  const failureKey = `${trip._id}:${zone.id}`;
+  const failed = failedChecks.get(failureKey);
+  if (failed && Date.now() < failed.retryAt) return null;
 
   // Atomic claim so concurrent location updates never compute this twice.
   const claim = await Trip.updateOne(
@@ -160,6 +194,20 @@ export const maybeSuggestSaferRoute = async ({ user, trip, latitude, longitude, 
   const tripId = trip._id.toString();
   const from = { latitude, longitude };
   const emit = (payload) => emitToUser(user._id, 'journey:safe-route', { tripId, zone: zoneInfo(zone), ...payload });
+  // Non-"available" outcomes are stored on the trip too, so they survive a reload
+  // instead of living only in a one-shot socket event.
+  // `reason` is kept for diagnosis only and never sent to the client.
+  const recordOutcome = async (status, message, extra = {}, reason) => {
+    await Trip.updateOne(
+      { _id: trip._id, status: 'active' },
+      {
+        $set: {
+          routeCheck: { status, message, zoneId: zone.id, zoneName: zone.name, zoneRiskLevel: zone.riskLevel, ...extra, reason, createdAt: new Date() },
+        },
+      }
+    );
+    emit({ status, message, ...extra });
+  };
 
   let plan;
   try {
@@ -172,17 +220,48 @@ export const maybeSuggestSaferRoute = async ({ user, trip, latitude, longitude, 
       weather,
     });
   } catch (error) {
-    console.warn(`[safe-route] Routing failed for trip ${tripId}: ${error.message}`);
-    emit({ status: 'unavailable', message: 'Could not check for a safer route right now. Stay alert and keep moving.' });
+    const attempts = (failed?.attempts || 0) + 1;
+    console.warn(`[safe-route] Routing failed for trip ${tripId} (attempt ${attempts}/${MAX_ATTEMPTS}): ${error.message}`);
+    if (attempts < MAX_ATTEMPTS) {
+      // Release the claim so a later location update in this zone tries again.
+      failedChecks.set(failureKey, { attempts, retryAt: Date.now() + RETRY_AFTER_MS });
+      await Trip.updateOne({ _id: trip._id }, { $pull: { suggestedZoneIds: zone.id } });
+    } else {
+      failedChecks.delete(failureKey);
+    }
+    await recordOutcome(
+      'unavailable',
+      attempts < MAX_ATTEMPTS
+        ? 'Could not check for a safer route right now; trying again in a minute. Stay alert and keep moving.'
+        : 'Could not check for a safer route. Stay alert, stay on main roads, and use SOS if you feel unsafe.',
+      {},
+      error.message
+    );
     return null;
   }
+  failedChecks.delete(failureKey);
 
-  const { baseline, best, improved } = plan;
+  const { baseline, best, improved, exitMeters } = plan;
   if (!improved) {
-    emit({
-      status: 'none',
-      message: 'No safer route found from here. Stay on main roads, stay alert, and use SOS if you feel unsafe.',
-    });
+    const exitText = formatDistance(exitMeters);
+    const exit = { exitMeters, exitText };
+    // Nothing beats the current route. If it also leaves the risk areas quickly,
+    // that is the safe route — say so instead of "no safer route found".
+    if (baseline.exposure < MIN_EXPOSURE_GAIN_METERS) {
+      await recordOutcome(
+        'current',
+        exitText
+          ? `Your current route is already the safest way. It takes you out of ${zone.name} in about ${exitText} — keep following the blue route.`
+          : `Your current route is already the safest way out of ${zone.name}. Keep following the blue route.`,
+        exit
+      );
+    } else {
+      await recordOutcome(
+        'none',
+        `No safer route found from here.${exitText ? ` You will be out of ${zone.name} in about ${exitText}.` : ''} Stay on main roads, stay alert, and use SOS if you feel unsafe.`,
+        exit
+      );
+    }
     return null;
   }
 
@@ -222,7 +301,7 @@ export const maybeSuggestSaferRoute = async ({ user, trip, latitude, longitude, 
 
   const updated = await Trip.findOneAndUpdate(
     { _id: trip._id, status: 'active' },
-    { $set: { routeSuggestion: suggestion } },
+    { $set: { routeSuggestion: suggestion }, $unset: { routeCheck: 1 } },
     { new: true }
   );
   if (!updated) return null; // Journey ended while we were routing.

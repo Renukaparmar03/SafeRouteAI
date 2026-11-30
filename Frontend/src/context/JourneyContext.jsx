@@ -29,7 +29,7 @@ export const JourneyProvider = ({ children }) => {
   const [checked, setChecked] = useState(false);
   // Safer route offered after entering a risk zone; replaces the route only once accepted.
   const [routeSuggestion, setRouteSuggestion] = useState(null);
-  // Outcome when no safer route exists ({ status: 'none' | 'unavailable', message, zone }).
+  // Outcome when there is nothing to switch to ({ status: 'current' | 'none' | 'unavailable', message, zone, exitText }).
   const [safeRouteNotice, setSafeRouteNotice] = useState(null);
 
   const stopWatchRef = useRef(null);
@@ -84,6 +84,7 @@ export const JourneyProvider = ({ children }) => {
     tripRef.current = details.trip;
     setTrip(details.trip);
     setRouteSuggestion(liveSuggestion(details.trip.routeSuggestion));
+    setSafeRouteNotice(details.trip.routeCheck || null);
     return details.trip;
   }, []);
 
@@ -93,7 +94,7 @@ export const JourneyProvider = ({ children }) => {
       setRouteSuggestion(liveSuggestion(payload.suggestion));
       setSafeRouteNotice(null);
     } else {
-      setSafeRouteNotice({ status: payload.status, message: payload.message, zone: payload.zone });
+      setSafeRouteNotice({ status: payload.status, message: payload.message, zone: payload.zone, exitText: payload.exitText ?? null });
     }
   });
 

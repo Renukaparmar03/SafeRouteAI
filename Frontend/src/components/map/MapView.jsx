@@ -187,7 +187,7 @@ const MapView = ({
     }).addTo(group);
   }, [zones]);
 
-  // Routes: alternatives in grey (clickable), selected route in primary with a white casing.
+  // Routes: alternatives in grey (clickable; `color`/`dashArray` override), selected route in primary with a white casing.
   useEffect(() => {
     const group = layersRef.current.routes;
     if (!group) return;
@@ -196,7 +196,10 @@ const MapView = ({
     valid
       .filter((r) => !r.selected)
       .forEach((r) => {
-        L.geoJSON(r.geometry, { pane: 'routes', style: { color: '#94A3B8', weight: 5, opacity: 0.8, lineCap: 'round', lineJoin: 'round' } })
+        L.geoJSON(r.geometry, {
+          pane: 'routes',
+          style: { color: r.color || '#94A3B8', weight: 5, opacity: 0.8, dashArray: r.dashArray, lineCap: 'round', lineJoin: 'round' },
+        })
           .on('click', (e) => {
             L.DomEvent.stopPropagation(e);
             callbacks.current.onRouteClick?.(r.id);

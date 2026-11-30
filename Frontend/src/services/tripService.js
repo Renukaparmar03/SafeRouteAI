@@ -8,4 +8,6 @@ export const tripService = {
   remove: (id) => api.delete(`/trips/${id}`),
   start: (id) => api.post(`/trips/${id}/start`).then((d) => d.trip),
   end: (id) => api.post(`/trips/${id}/end`).then((d) => d.trip),
+  acceptRouteSuggestion: (id) => api.post(`/trips/${id}/route-suggestion/accept`).then((d) => d.trip),
+  dismissRouteSuggestion: (id) => api.delete(`/trips/${id}/route-suggestion`).then((d) => d.trip),
 };

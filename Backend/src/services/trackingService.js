@@ -9,6 +9,7 @@ import { assessLocation, resolveIsNight } from './riskService.js';
 import { getWeather, weatherCodeSeverity } from './weatherService.js';
 import { notifyUser } from './notificationService.js';
 import { emitToAdmins, emitToUser } from '../sockets/socketEmitter.js';
+import { maybeSuggestSaferRoute } from './safeRouteService.js';
 
 // Per-trip runtime state (last stored point, last weather check). Lost on
 // restart, which only means the next location update is stored immediately.
@@ -74,6 +75,7 @@ export const endJourney = async (user, tripId) => {
   trip.status = 'completed';
   trip.endedAt = new Date();
   trip.summary = { locationPoints: pointCount, alertsCount, distanceTravelled: Math.round(travelled) };
+  trip.routeSuggestion = undefined;
   await trip.save();
   tripState.delete(trip._id.toString());
 
@@ -209,6 +211,14 @@ export const processLocation = async (user, { tripId, latitude, longitude, accur
       event: 'journey:risk-alert',
     });
     if (alert) alerts.push(alert);
+
+    // Inside a HIGH/MEDIUM zone: look for a safer route in the background so the
+    // location ack is not held up by routing. Runs once per zone per trip.
+    if (assessment.inside) {
+      maybeSuggestSaferRoute({ user, trip, latitude, longitude, zone, alertId: alert?.id, weather }).catch((error) =>
+        console.error(`[safe-route] Suggestion failed for trip ${trip._id}: ${error.message}`)
+      );
+    }
   }
 
   // Route deviation (ignored when GPS accuracy is too poor to judge).

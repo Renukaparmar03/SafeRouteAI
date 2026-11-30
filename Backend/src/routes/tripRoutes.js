@@ -1,5 +1,15 @@
 import express from 'express';
-import { createTrip, deleteTrip, endTrip, getTrip, listTrips, startTrip, updateTrip } from '../controllers/tripController.js';
+import {
+  acceptRouteSuggestion,
+  createTrip,
+  deleteTrip,
+  dismissRouteSuggestion,
+  endTrip,
+  getTrip,
+  listTrips,
+  startTrip,
+  updateTrip,
+} from '../controllers/tripController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { validate } from '../middleware/validate.js';
 import { createTripSchema, idParams, tripsQuery, updateTripSchema } from '../validators/schemas.js';
@@ -14,5 +24,7 @@ router.put('/:id', validate({ params: idParams, body: updateTripSchema }), updat
 router.delete('/:id', validate({ params: idParams }), deleteTrip);
 router.post('/:id/start', validate({ params: idParams }), startTrip);
 router.post('/:id/end', validate({ params: idParams }), endTrip);
+router.post('/:id/route-suggestion/accept', validate({ params: idParams }), acceptRouteSuggestion);
+router.delete('/:id/route-suggestion', validate({ params: idParams }), dismissRouteSuggestion);
 
 export default router;

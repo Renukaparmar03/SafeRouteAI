@@ -193,9 +193,10 @@ const normaliseRoutes = (routes, profile, steps, instructionFor) =>
 /**
  * Calculates routes (with alternatives). Returns GeoJSON geometry, metres and seconds.
  * Uses Mapbox Directions when configured, otherwise OSRM on OpenStreetMap data.
+ * `via` points force the route through them (both providers then return a single route).
  */
-export const getDirections = async ({ from, destination, travelMode = 'car', avoidTolls = false, steps = true }) => {
-  const coords = `${from.longitude},${from.latitude};${destination.longitude},${destination.latitude}`;
+export const getDirections = async ({ from, destination, via = [], travelMode = 'car', avoidTolls = false, steps = true }) => {
+  const coords = [from, ...via, destination].map((p) => `${p.longitude},${p.latitude}`).join(';');
   let data;
   let profile;
   let instructionFor;
@@ -203,7 +204,7 @@ export const getDirections = async ({ from, destination, travelMode = 'car', avo
   if (mapProvider() === 'mapbox') {
     profile = PROFILE_BY_MODE[travelMode] || 'driving';
     const params = new URLSearchParams({
-      alternatives: 'true',
+      alternatives: via.length ? 'false' : 'true',
       geometries: 'geojson',
       overview: 'full',
       steps: steps ? 'true' : 'false',
@@ -216,7 +217,7 @@ export const getDirections = async ({ from, destination, travelMode = 'car', avo
     // The public OSRM servers do not support toll exclusion; "avoid tolls" then ranks like "safest".
     profile = OSRM_PROFILE_BY_MODE[travelMode] || 'car';
     const params = new URLSearchParams({
-      alternatives: 'true',
+      alternatives: via.length ? 'false' : 'true',
       geometries: 'geojson',
       overview: 'full',
       steps: steps ? 'true' : 'false',

@@ -5,7 +5,7 @@ import { ROUTES } from '../../../constants/routes';
 import Button from '../../../components/ui/Button';
 import { LoadingState } from '../../../components/common/StateViews';
 import { emergencyService } from '../../../services/emergencyService';
-import { useSocketEvent } from '../../../context/NotificationContext';
+import { useNotifications, useSocketEvent } from '../../../context/NotificationContext';
 import { formatCoords, formatDateTime } from '../../../utils/format';
 
 const SOSConfirmScreen = () => {
@@ -38,6 +38,23 @@ const SOSConfirmScreen = () => {
     if (updated.id === sos?.id) setSos(updated);
   });
 
+  // A 'sos:updated' sent while this tab was disconnected (or asleep) never
+  // arrives, which would leave a closed SOS looking active. Re-check on every
+  // (re)connect so the screen heals itself.
+  const { connected } = useNotifications();
+  const sosId = sos?.id;
+  useEffect(() => {
+    if (!connected || !sosId) return;
+    emergencyService
+      .activeSos()
+      .then((active) => {
+        if (active?.id === sosId) setSos(active);
+        // No active SOS left: this one was closed while we were out of sync.
+        else setSos((prev) => (prev && prev.status === 'active' ? { ...prev, status: 'closed' } : prev));
+      })
+      .catch(() => {});
+  }, [connected, sosId]);
+
   const selectedType = location.state?.type || sos?.meta?.emergencyType;
 
   const getEmergencyTypeLabel = (id) => {
@@ -65,8 +82,16 @@ const SOSConfirmScreen = () => {
       await emergencyService.cancelSos(sos.id);
       navigate(ROUTES.HOME, { replace: true });
     } catch (err) {
+      // Never trap the user on this screen: show what happened and re-sync the
+      // status so the button becomes "Back to Home" if the SOS is already closed.
       setError(err.message);
       setCancelling(false);
+      emergencyService
+        .activeSos()
+        .then((active) => {
+          if (active?.id !== sos.id) setSos((prev) => (prev ? { ...prev, status: 'closed' } : prev));
+        })
+        .catch(() => {});
     }
   };
 

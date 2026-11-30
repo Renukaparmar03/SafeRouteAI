@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
+import { useSocketEvent } from './NotificationContext';
 import { tripService } from '../services/tripService';
 import { trackingService } from '../services/trackingService';
 import { getCurrentPosition, watchPosition } from '../hooks/useGeolocation';
@@ -11,6 +12,8 @@ const JourneyContext = createContext(null);
 const MIN_SEND_INTERVAL_MS = 5000;
 const MIN_MOVE_METERS = 10;
 const HEARTBEAT_MS = 30000;
+
+const liveSuggestion = (s) => (s && new Date(s.expiresAt) > new Date() ? s : null);
 
 /**
  * Owns live tracking. Location is only watched while a trip is ACTIVE,
@@ -24,6 +27,10 @@ export const JourneyProvider = ({ children }) => {
   const [liveStatus, setLiveStatus] = useState(null);
   const [error, setError] = useState(null);
   const [checked, setChecked] = useState(false);
+  // Safer route offered after entering a risk zone; replaces the route only once accepted.
+  const [routeSuggestion, setRouteSuggestion] = useState(null);
+  // Outcome when no safer route exists ({ status: 'none' | 'unavailable', message, zone }).
+  const [safeRouteNotice, setSafeRouteNotice] = useState(null);
 
   const stopWatchRef = useRef(null);
   const lastSentRef = useRef({ at: 0, position: null });
@@ -76,8 +83,35 @@ export const JourneyProvider = ({ children }) => {
     const details = await tripService.get(id);
     tripRef.current = details.trip;
     setTrip(details.trip);
+    setRouteSuggestion(liveSuggestion(details.trip.routeSuggestion));
     return details.trip;
   }, []);
+
+  useSocketEvent('journey:safe-route', (payload) => {
+    if (!payload || payload.tripId !== tripRef.current?.id) return;
+    if (payload.status === 'available') {
+      setRouteSuggestion(liveSuggestion(payload.suggestion));
+      setSafeRouteNotice(null);
+    } else {
+      setSafeRouteNotice({ status: payload.status, message: payload.message, zone: payload.zone });
+    }
+  });
+
+  // Route switched or suggestion dismissed (possibly from another tab/device).
+  useSocketEvent('journey:route-updated', (payload) => {
+    const updated = payload?.trip;
+    if (!updated || updated.id !== tripRef.current?.id) return;
+    tripRef.current = updated;
+    setTrip(updated);
+    setRouteSuggestion(liveSuggestion(updated.routeSuggestion));
+  });
+
+  // A suggestion is computed from where the user was; hide it once it goes stale.
+  useEffect(() => {
+    if (!routeSuggestion) return undefined;
+    const timer = setTimeout(() => setRouteSuggestion(null), Math.max(new Date(routeSuggestion.expiresAt) - Date.now(), 0));
+    return () => clearTimeout(timer);
+  }, [routeSuggestion]);
 
   // Resume an already-active journey after a reload; never start tracking otherwise.
   useEffect(() => {
@@ -87,6 +121,8 @@ export const JourneyProvider = ({ children }) => {
       setTrip(null);
       setLiveStatus(null);
       setPosition(null);
+      setRouteSuggestion(null);
+      setSafeRouteNotice(null);
       setState('idle');
       setChecked(true);
       return;
@@ -145,6 +181,8 @@ export const JourneyProvider = ({ children }) => {
       setTrip(null);
       setLiveStatus(null);
       setPosition(null);
+      setRouteSuggestion(null);
+      setSafeRouteNotice(null);
       setState('idle');
       return ended;
     } catch (err) {
@@ -154,6 +192,31 @@ export const JourneyProvider = ({ children }) => {
       throw err;
     }
   }, [beginWatching, stopWatching]);
+
+  const acceptRouteSuggestion = useCallback(async () => {
+    const activeTrip = tripRef.current;
+    if (!activeTrip) return null;
+    try {
+      const updated = await tripService.acceptRouteSuggestion(activeTrip.id);
+      tripRef.current = updated;
+      setTrip(updated);
+      setRouteSuggestion(null);
+      return updated;
+    } catch (err) {
+      // Expired or already handled elsewhere: drop the card and re-sync the trip.
+      setRouteSuggestion(null);
+      loadTrip(activeTrip.id).catch(() => {});
+      throw err;
+    }
+  }, [loadTrip]);
+
+  const dismissRouteSuggestion = useCallback(() => {
+    const activeTrip = tripRef.current;
+    setRouteSuggestion(null);
+    if (activeTrip) tripService.dismissRouteSuggestion(activeTrip.id).catch(() => {});
+  }, []);
+
+  const clearSafeRouteNotice = useCallback(() => setSafeRouteNotice(null), []);
 
   const value = useMemo(
     () => ({
@@ -166,8 +229,27 @@ export const JourneyProvider = ({ children }) => {
       checked,
       startJourney,
       endJourney,
+      routeSuggestion,
+      safeRouteNotice,
+      acceptRouteSuggestion,
+      dismissRouteSuggestion,
+      clearSafeRouteNotice,
     }),
-    [trip, state, position, liveStatus, error, checked, startJourney, endJourney]
+    [
+      trip,
+      state,
+      position,
+      liveStatus,
+      error,
+      checked,
+      startJourney,
+      endJourney,
+      routeSuggestion,
+      safeRouteNotice,
+      acceptRouteSuggestion,
+      dismissRouteSuggestion,
+      clearSafeRouteNotice,
+    ]
   );
 
   return <JourneyContext.Provider value={value}>{children}</JourneyContext.Provider>;

@@ -50,6 +50,22 @@ const selectedRouteSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// A safer route offered mid-journey after the user entered a risk zone.
+// It only replaces selectedRoute once the user accepts it.
+const routeSuggestionSchema = new mongoose.Schema(
+  {
+    route: selectedRouteSchema,
+    zoneId: { type: mongoose.Schema.Types.ObjectId, ref: 'RiskZone' },
+    zoneName: String,
+    zoneRiskLevel: String,
+    alertId: { type: mongoose.Schema.Types.ObjectId, ref: 'Alert' },
+    comparison: { type: mongoose.Schema.Types.Mixed },
+    createdAt: Date,
+    expiresAt: Date,
+  },
+  { _id: true }
+);
+
 const tripSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -76,6 +92,9 @@ const tripSchema = new mongoose.Schema(
     },
     startedAt: Date,
     endedAt: Date,
+    routeSuggestion: routeSuggestionSchema,
+    // Zones a safer route was already looked for on this trip (at most once per zone).
+    suggestedZoneIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'RiskZone' }],
     summary: {
       locationPoints: Number,
       alertsCount: Number,

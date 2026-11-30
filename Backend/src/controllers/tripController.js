@@ -9,6 +9,7 @@ import { analyzeRoutes, scoreSingleRoute } from '../services/routeAnalysisServic
 import { getWeather, summarizeWeather } from '../services/weatherService.js';
 import { endJourney, loadOwnedTrip, startJourney } from '../services/trackingService.js';
 import { PROFILE_BY_MODE } from '../services/mapService.js';
+import { emitToUser } from '../sockets/socketEmitter.js';
 
 const safeWeather = async (lat, lng) => {
   try {
@@ -156,4 +157,38 @@ export const startTrip = async (req, res) => {
 export const endTrip = async (req, res) => {
   const trip = await endJourney(req.user, req.valid.params.id);
   sendSuccess(res, { trip });
+};
+
+// POST /api/trips/:id/route-suggestion/accept — switch the active journey to the suggested safer route.
+export const acceptRouteSuggestion = async (req, res) => {
+  const trip = await loadOwnedTrip(req.user._id, req.valid.params.id);
+  if (trip.status !== 'active') throw badRequest('Routes can only be switched during an active journey.');
+  const suggestion = trip.routeSuggestion;
+  if (!suggestion?.route || !suggestion.expiresAt || suggestion.expiresAt <= new Date()) {
+    if (suggestion) {
+      trip.routeSuggestion = undefined;
+      await trip.save();
+    }
+    throw badRequest('This route suggestion is no longer available.');
+  }
+  trip.selectedRoute = suggestion.route.toObject();
+  trip.routeSuggestion = undefined;
+  await trip.save();
+
+  const serialized = serializeTrip(trip);
+  // Other open tabs/devices switch to the new route too.
+  emitToUser(req.user._id, 'journey:route-updated', { trip: serialized });
+  sendSuccess(res, { trip: serialized });
+};
+
+// DELETE /api/trips/:id/route-suggestion — keep the current route. Idempotent.
+export const dismissRouteSuggestion = async (req, res) => {
+  const trip = await loadOwnedTrip(req.user._id, req.valid.params.id);
+  if (trip.routeSuggestion) {
+    trip.routeSuggestion = undefined;
+    await trip.save();
+  }
+  const serialized = serializeTrip(trip);
+  emitToUser(req.user._id, 'journey:route-updated', { trip: serialized });
+  sendSuccess(res, { trip: serialized });
 };

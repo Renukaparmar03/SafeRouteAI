@@ -41,6 +41,36 @@ export const serializeTrip = (trip, { includeRoute = true } = {}) => {
           ...(includeRoute ? { geometry: route.geometry, steps: route.steps || [] } : {}),
         }
       : null,
+    ...(includeRoute ? { routeSuggestion: serializeRouteSuggestion(t.routeSuggestion, t._id) } : {}),
+  };
+};
+
+/** Client shape of a stored suggestion; null once it has expired. */
+export const serializeRouteSuggestion = (suggestion, tripId) => {
+  if (!suggestion?.route || !suggestion.expiresAt || new Date(suggestion.expiresAt) <= new Date()) return null;
+  const s = suggestion.toObject ? suggestion.toObject() : suggestion;
+  const r = s.route;
+  return {
+    id: s._id?.toString(),
+    tripId: tripId?.toString(),
+    zone: { id: s.zoneId?.toString(), name: s.zoneName, riskLevel: s.zoneRiskLevel },
+    alertId: s.alertId?.toString() ?? null,
+    route: {
+      summary: r.summary,
+      geometry: r.geometry,
+      distance: r.distance,
+      duration: r.duration,
+      distanceText: formatDistance(r.distance),
+      durationText: formatDuration(r.duration),
+      safetyScore: r.safetyScore,
+      riskLevel: r.riskLevel,
+      recommendation: r.recommendation,
+      steps: r.steps || [],
+      profile: r.profile,
+    },
+    comparison: s.comparison || null,
+    createdAt: s.createdAt,
+    expiresAt: s.expiresAt,
   };
 };
 

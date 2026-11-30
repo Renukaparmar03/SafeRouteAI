@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Navigation, MapPin, AlertTriangle, ShieldCheck, ShieldAlert
+  ArrowLeft, Navigation, MapPin, AlertTriangle, ShieldCheck, ShieldAlert, X
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import Button from '../../../components/ui/Button';
@@ -19,6 +19,10 @@ const RISK_BADGE = {
   MEDIUM: { box: 'bg-[#FFFBEB] border-[#FDE68A]', text: 'text-warning', label: 'Medium Risk', Icon: AlertTriangle },
   HIGH: { box: 'bg-[#FEF2F2] border-[#FECACA]', text: 'text-danger', label: 'High Risk', Icon: ShieldAlert },
 };
+
+// Suggested safer route on the map: dashed, in the success colour.
+const SAFER_ROUTE_STYLE = { color: '#22C55E', dashArray: '8 8' };
+const NOTICE_AUTO_HIDE_MS = 20000;
 
 /** Next maneuver ahead of the travelled distance along the route. */
 const nextTurn = (steps, travelled) => {
@@ -43,9 +47,24 @@ const LiveTrackingScreen = () => {
   const [endError, setEndError] = useState('');
   const [follow, setFollow] = useState({ key: 0 });
   const lastFollow = useRef(0);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState('');
 
-  const { trip, position, liveStatus, isActive } = journey;
+  const { trip, position, liveStatus, isActive, routeSuggestion: suggestion, safeRouteNotice, clearSafeRouteNotice } = journey;
   const route = trip?.selectedRoute;
+
+  // "No safer route" notices are informational; don't leave them over the map.
+  useEffect(() => {
+    if (!safeRouteNotice) return undefined;
+    const timer = setTimeout(clearSafeRouteNotice, NOTICE_AUTO_HIDE_MS);
+    return () => clearTimeout(timer);
+  }, [safeRouteNotice, clearSafeRouteNotice]);
+
+  useEffect(() => {
+    if (!switchError) return undefined;
+    const timer = setTimeout(() => setSwitchError(''), 6000);
+    return () => clearTimeout(timer);
+  }, [switchError]);
 
   // Risk zones along the route (loaded once per trip).
   useEffect(() => {
@@ -84,7 +103,11 @@ const LiveTrackingScreen = () => {
     return list;
   }, [trip, position]);
 
-  const routes = useMemo(() => (route?.geometry ? [{ id: 'trip', geometry: route.geometry, selected: true }] : []), [route]);
+  const routes = useMemo(() => {
+    const list = route?.geometry ? [{ id: 'trip', geometry: route.geometry, selected: true }] : [];
+    if (suggestion?.route?.geometry) list.push({ id: 'safer', geometry: suggestion.route.geometry, ...SAFER_ROUTE_STYLE });
+    return list;
+  }, [route, suggestion]);
 
   if (!journey.checked) {
     return (
@@ -138,6 +161,18 @@ const LiveTrackingScreen = () => {
   const risk = liveStatus?.risk;
   const badge = RISK_BADGE[risk?.riskLevel] || null;
   const locationError = journey.error?.code ? journey.error.message : null;
+
+  const handleSwitchRoute = async () => {
+    setSwitching(true);
+    setSwitchError('');
+    try {
+      await journey.acceptRouteSuggestion();
+    } catch (error) {
+      setSwitchError(error.message);
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   const handleEnd = async () => {
     if (!window.confirm('End this journey? Live tracking will stop.')) return;
@@ -207,6 +242,57 @@ const LiveTrackingScreen = () => {
         {locationError && (
           <InlineNotice tone="danger" className="pointer-events-auto bg-white">
             {journey.error.code === 'denied' ? 'Location permission is required for live tracking.' : locationError}
+          </InlineNotice>
+        )}
+
+        {/* Safer route suggestion (after entering a risk zone) */}
+        {suggestion && (
+          <div className="bg-white rounded-2xl p-4 shadow-lg border border-success/30 pointer-events-auto mx-auto w-full max-w-sm">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-success/10 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-success" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-[14px] font-bold text-text-primary">Safer route available</p>
+                <p className="text-[12px] text-text-secondary mt-0.5">
+                  You are in {suggestion.zone?.name || 'a risk zone'}. This route spends{' '}
+                  <span className="font-bold text-text-primary">{suggestion.comparison?.avoidedText} less</span> inside risk zones.
+                </p>
+                <p className="text-[12px] font-semibold text-text-primary mt-1">
+                  {suggestion.comparison?.extraText} · {suggestion.route.distanceText}
+                  <span className="font-medium text-text-secondary"> · green dashed line on the map</span>
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 mt-3">
+              <Button variant="primary" onClick={handleSwitchRoute} isLoading={switching} className="flex-1 py-2.5 rounded-xl text-[13px] font-bold">
+                Switch route
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={journey.dismissRouteSuggestion}
+                disabled={switching}
+                className="flex-1 py-2.5 rounded-xl text-[13px] font-bold border border-border"
+              >
+                Keep current
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!suggestion && safeRouteNotice && (
+          <div className="bg-white rounded-2xl p-3 shadow-lg border border-warning/30 pointer-events-auto mx-auto w-full max-w-sm flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-warning shrink-0 mt-0.5" />
+            <p className="flex-1 text-[12px] font-medium text-text-primary">{safeRouteNotice.message}</p>
+            <button onClick={clearSafeRouteNotice} aria-label="Dismiss" className="p-1 -m-1 rounded-full hover:bg-black/5">
+              <X className="w-4 h-4 text-text-secondary" />
+            </button>
+          </div>
+        )}
+
+        {switchError && (
+          <InlineNotice tone="danger" className="pointer-events-auto bg-white">
+            {switchError}
           </InlineNotice>
         )}
       </div>

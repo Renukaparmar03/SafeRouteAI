@@ -2,7 +2,7 @@ import Alert from '../models/Alert.js';
 import Trip from '../models/Trip.js';
 import EmergencyContact from '../models/EmergencyContact.js';
 import { integrationStatus } from '../config/env.js';
-import { badRequest, notFound, sendSuccess } from '../utils/responseUtils.js';
+import { notFound, sendSuccess } from '../utils/responseUtils.js';
 import { serializeAlert } from '../utils/serializers.js';
 import { findNearbyServices, reverseGeocode } from '../services/mapService.js';
 import { notifyUser } from '../services/notificationService.js';
@@ -112,13 +112,24 @@ export const triggerSos = async (req, res) => {
 export const cancelSos = async (req, res) => {
   const alert = await Alert.findOne({ _id: req.valid.params.id, userId: req.user._id, type: 'SOS' });
   if (!alert) throw notFound('SOS not found');
-  if (alert.status !== 'active') throw badRequest('This SOS is no longer active.');
+
+  // Idempotent: the response team may have resolved this SOS (or another tab may
+  // have cancelled it) while this client was out of sync. The caller's intent —
+  // close the SOS — is already satisfied, so report success instead of failing.
+  // The existing status is kept so an admin's resolution is not overwritten.
+  if (alert.status !== 'active') {
+    sendSuccess(res, { sos: serializeAlert(alert), alreadyClosed: true });
+    return;
+  }
+
   alert.status = 'cancelled';
   alert.resolvedAt = new Date();
   await alert.save();
   const serialized = serializeAlert(alert);
   emitToAdmins('sos:updated', { ...serialized, user: { id: req.user._id.toString(), name: req.user.name } });
-  sendSuccess(res, { sos: serialized });
+  // Keep the user's other tabs/devices in sync, the way resolveAlert does.
+  emitToUser(req.user._id, 'sos:updated', serialized);
+  sendSuccess(res, { sos: serialized, alreadyClosed: false });
 };
 
 // GET /api/emergency/sos/active
